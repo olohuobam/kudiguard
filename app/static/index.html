@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kudiguard</title>
+<style>
+@font-face{font-family:Archivo;src:url(/static/archivo.woff2);font-weight:100 900;font-stretch:62% 125%}
+:root{--ink:#062b1c;--green:#00643c;--soft:#456455;--line:#c3d5ca;--hold:#a62b12}
+*{box-sizing:border-box;margin:0}body{font:400 1rem/1.5 Archivo,system-ui,sans-serif;color:var(--ink);background:#fff}
+header{background:var(--green);color:#fff;padding:1.1rem 1.5rem;display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;align-items:center;justify-content:space-between}
+h1{font-size:1.5rem;font-weight:800;font-stretch:75%}h2{font-size:1.75rem;font-weight:800;font-stretch:75%;margin-bottom:1rem}
+button,input{font:inherit}button{background:#ffc61a;color:var(--ink);border:0;font-weight:700;padding:.6rem 1.1rem;cursor:pointer}
+:focus-visible{outline:3px solid #ffc61a;outline-offset:2px;box-shadow:0 0 0 2px var(--ink)}
+form{max-width:26rem;margin:12vh auto;padding:0 1.5rem}form input{width:100%;padding:.7rem;border:1px solid var(--soft);margin:.4rem 0 1rem}
+main{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:3rem;padding:2rem 1.5rem;max-width:80rem;margin:auto}
+table{width:100%;border-collapse:collapse}th{text-align:left;font-weight:600;color:var(--soft)}th,td{padding:.65rem .75rem .65rem 0;border-bottom:1px solid var(--line)}
+td button{background:none;padding:.25rem 0;text-decoration:underline;text-underline-offset:.2em}
+.yes{color:var(--green);font-weight:700}.no{color:var(--hold);font-weight:700}
+ol{padding:0;list-style:none}ol li{padding:.7rem 0;border-top:1px solid var(--line)}small{color:var(--soft);display:block}
+section+section{margin-top:2.5rem}[hidden]{display:none!important}
+@media(max-width:800px){main{grid-template-columns:1fr}}
+</style></head><body>
+<header><h1>Kudiguard</h1><div id="tools" hidden><span id="chain" role="status"></span> <button id="refresh">Refresh</button> <button id="out">Sign out</button></div></header>
+<form id="login"><label for="key">API key</label><input id="key" type="password" autocomplete="off" required><button>Open dashboard</button><p id="bad" role="alert" class="no"></p></form>
+<main id="app" hidden><div><h2>Orders</h2><table><thead><tr><th>Order</th><th>Expected</th><th>Status</th><th>Deliver?</th></tr></thead><tbody id="orders"></tbody></table><p id="none" hidden>No orders yet. Register one with POST /v1/orders.</p></div>
+<div><section id="detail"><h2>History</h2><p>Pick an order to see what happened to it.</p></section><section><h2>Needs attention</h2><ol id="problems"></ol></section></div></main>
+<script src="/static/dashboard.js"></script></body></html>
