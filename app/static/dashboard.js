@@ -4,7 +4,8 @@ const words = s => s.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 let key = sessionStorage.getItem('kudiguard') || '';
 const get = async path => {
   const r = await fetch(path, { headers: { Authorization: `Bearer ${key}` } });
-  if (!r.ok) throw new Error(r.status === 401 ? 'That API key is not right. Check it and try again.' : `The server answered ${r.status}. Try again.`);
+  if (r.status === 401) throw new Error('That API key is not right. Check it and try again.');
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `The server answered ${r.status}. Try again.`);
   return r.json();
 };
 async function open(reference) {

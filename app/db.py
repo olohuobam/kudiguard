@@ -2,8 +2,10 @@
 import os
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event, make_url, text
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.pool import NullPool
 
 
 def now() -> datetime:
@@ -77,11 +79,52 @@ class Rejection(Base):
     last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
-def connect(url: str | None = None) -> sessionmaker:
-    url = url or os.environ.get("DATABASE_URL", "sqlite:///kudiguard.db")
-    sqlite = url.startswith("sqlite")
-    engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15} if sqlite else {})
-    if sqlite:
+SCHEMA = "kudiguard"  # Supabase publishes the "public" schema over its API, so stay out of it.
+
+
+class NotConfigured(Exception):
+    """A setting is missing. The message says which one."""
+
+
+def database_url() -> URL:
+    """Read the address in any form that Supabase, Vercel or Neon hands out."""
+    # An empty value means the same as a missing one.
+    raw = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
+    hosted = bool(os.environ.get("VERCEL"))
+    if not raw:
+        if hosted:
+            raise NotConfigured("DATABASE_URL is missing. Add a PostgreSQL address in the project settings, then redeploy.")
+        raw = "sqlite:///kudiguard.db"
+    try:
+        url = make_url(raw)
+    except Exception as error:
+        raise NotConfigured("DATABASE_URL is not a database address.") from error
+    if url.drivername in ("postgres", "postgresql"):
+        url = url.set(drivername="postgresql+psycopg")
+    elif hosted:
+        raise NotConfigured("DATABASE_URL must be a PostgreSQL address here.")
+    if url.drivername.startswith("postgresql"):
+        # Drop hosting extras that PostgreSQL itself does not understand.
+        url = url.difference_update_query(["supa", "pgbouncer", "connection_limit"])
+        if hosted and "sslmode" not in url.query:
+            url = url.update_query_dict({"sslmode": "require"})
+    return url
+
+
+def connect(url: str | URL | None = None) -> sessionmaker:
+    url = make_url(url) if url else database_url()
+    if url.drivername.startswith("postgresql"):
+        # No local pool and no prepared statements: both clash with serverless and with poolers.
+        engine = create_engine(url, poolclass=NullPool, connect_args={"prepare_threshold": None, "connect_timeout": 10},
+                               execution_options={"schema_translate_map": {None: SCHEMA}})
+        with engine.begin() as conn:
+            conn.execute(text("SELECT pg_advisory_xact_lock(730542)"))  # one instance sets up at a time
+            conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
+            Base.metadata.create_all(conn)
+        return sessionmaker(engine, expire_on_commit=False)
+
+    engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 15})
+    if url.drivername.startswith("sqlite"):
         # Take the write lock at the start, so two messages cannot judge one order at once.
         @event.listens_for(engine, "connect")
         def _manual(conn, _):

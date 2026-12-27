@@ -1,8 +1,10 @@
 """HTTP API."""
 import hashlib
+import logging
 import os
 import re
 import secrets
+import threading
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
@@ -13,13 +15,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from . import guard
-from .db import Entry, Order, Project, Rejection, connect, now
+from .db import Entry, NotConfigured, Order, Project, Rejection, connect, now
 from .providers import PROVIDERS, Rejected
 
+log = logging.getLogger("kudiguard")
 MAX_BODY = 64 * 1024
 STATIC = Path(__file__).parent / "static"
 
@@ -50,13 +54,54 @@ def create_project(db: Session, box: Fernet, name: str, stripe: str | None = Non
     return project, key
 
 
+def load_box() -> Fernet:
+    key = (os.environ.get("KUDIGUARD_KEY") or "").strip()
+    if not key:
+        raise NotConfigured("KUDIGUARD_KEY is missing. Make one as shown in the README and add it to the settings.")
+    try:
+        return Fernet(key)
+    except ValueError as error:
+        raise NotConfigured("KUDIGUARD_KEY is not a valid key. Make a new one as shown in the README.") from error
+
+
+class Setup:
+    """Connects on the first request, so the app can start and explain what is missing."""
+
+    def __init__(self, sessions=None, box=None):
+        self._sessions, self._box, self._lock = sessions, box, threading.Lock()
+
+    @property
+    def box(self) -> Fernet:
+        if self._box is None:
+            self._box = load_box()
+        return self._box
+
+    @property
+    def sessions(self) -> sessionmaker:
+        if self._sessions is None:
+            with self._lock:
+                if self._sessions is None:
+                    self.box  # check the key first: without it nothing can work
+                    self._sessions = connect()
+        return self._sessions
+
+
 def create_app(sessions: sessionmaker | None = None, box: Fernet | None = None) -> FastAPI:
     app = FastAPI(title="Kudiguard", version="0.1.0", description="Checks every payment before you deliver.")
-    app.state.sessions = sessions or connect()
-    app.state.box = box or Fernet(os.environ["KUDIGUARD_KEY"])
+    setup = Setup(sessions, box)
+
+    @app.exception_handler(NotConfigured)
+    def not_configured(_: Request, error: NotConfigured):
+        return JSONResponse({"detail": str(error)}, 503)
+
+    @app.exception_handler(OperationalError)
+    def database_down(_: Request, error: OperationalError):
+        # Providers retry on an error, so no payment message is lost.
+        log.error("Database error: %s", type(error.orig).__name__)
+        return JSONResponse({"detail": "The database did not answer. Check DATABASE_URL and try again."}, 503)
 
     def session():
-        with app.state.sessions.begin() as db:
+        with setup.sessions.begin() as db:
             yield db
 
     Db = Annotated[Session, Depends(session, scope="function")]
@@ -88,7 +133,9 @@ def create_app(sessions: sessionmaker | None = None, box: Fernet | None = None) 
         return {"reference": order.reference, "amount": order.amount, "currency": order.currency.upper(), "state": state, "deliver": state in guard.DELIVER}
 
     @app.get("/health")
-    def health():
+    def health(db: Db):
+        """Checks the settings and the database."""
+        db.execute(select(1))
         return {"ok": True}
 
     @app.get("/", include_in_schema=False)
@@ -144,13 +191,13 @@ def create_app(sessions: sessionmaker | None = None, box: Fernet | None = None) 
         return await run_in_threadpool(handle, project_id, provider, body, request.headers)
 
     def handle(project_id: str, provider: str, body: bytes, headers):
-        with app.state.sessions.begin() as db:
+        with setup.sessions.begin() as db:
             found = db.get(Project, project_id)
             sealed = getattr(found, f"{provider}_secret", None) if found else None
             if not sealed:
                 raise HTTPException(404, "Unknown address.")
             try:
-                payment = PROVIDERS[provider](body, headers, app.state.box.decrypt(sealed.encode()).decode())
+                payment = PROVIDERS[provider](body, headers, setup.box.decrypt(sealed.encode()).decode())
             except Rejected as error:
                 guard.lock(db, project_id)
                 row = db.get(Rejection, (project_id, provider, str(error)))
@@ -163,3 +210,6 @@ def create_app(sessions: sessionmaker | None = None, box: Fernet | None = None) 
             return {"verdict": verdict, "reason": reason}
 
     return app
+
+
+app = create_app()

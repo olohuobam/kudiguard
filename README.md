@@ -26,10 +26,21 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 export KUDIGUARD_KEY=$(python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
 python -m app.cli "My shop" --stripe --nowpayments
-uvicorn app.main:create_app --factory --reload
+uvicorn app.main:app --reload
 ```
 
 Keep the same `KUDIGUARD_KEY` between runs. Open http://localhost:8000 for the dashboard and http://localhost:8000/docs for the API.
+
+## Put it on Vercel
+
+Vercel does not keep files, so it needs a PostgreSQL database. A free Supabase project works.
+
+1. In Supabase, click **Connect** and copy the **Transaction pooler** address (port 6543). Put your database password in it.
+2. In Vercel, open **Settings, Environment Variables** and add `DATABASE_URL` and `KUDIGUARD_KEY`. Then redeploy.
+3. Open `/health`. It should say `{"ok":true}`. If not, it says what is missing.
+4. Add a shop from your own computer, with the same two values exported: `python -m app.cli "My shop" --stripe`
+
+Tables live in their own `kudiguard` schema. Supabase does not publish it over its public API unless you turn that on. Leave it off.
 
 ## Use it
 

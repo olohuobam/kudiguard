@@ -1,12 +1,13 @@
 import hashlib
 import hmac
 import json
+import os
 import time
 
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from app.db import connect
+from app.db import Base, connect
 from app.main import create_app, create_project
 from app.providers import _Number, sorted_json
 
@@ -15,7 +16,12 @@ STRIPE, NOW = "whsec_test", "ipn_test"
 
 class Shop:
     def __init__(self, url):
+        url = os.environ.get("TEST_DATABASE_URL", url)
         self.sessions, box = connect(url), Fernet(Fernet.generate_key())
+        if url.startswith("postgresql"):
+            with self.sessions.begin() as db:
+                for table in reversed(Base.metadata.sorted_tables):
+                    db.execute(table.delete())
         with self.sessions.begin() as db:
             project, self.key = create_project(db, box, "Test shop", STRIPE, NOW)
             self.id = project.id

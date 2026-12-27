@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -179,6 +180,7 @@ def test_shops_cannot_see_each_other(shop, tmp_path):
     assert shop.http.get("/v1/orders", headers={"Authorization": "Bearer nope"}).status_code == 401
 
 
+@pytest.mark.skipif("TEST_DATABASE_URL" in os.environ, reason="reads the SQLite file")
 def test_secrets_and_keys_are_not_stored_in_the_clear(shop, tmp_path):
     raw = (tmp_path / "t.db").read_bytes()
     assert b"whsec_test" not in raw and b"ipn_test" not in raw and shop.key.encode() not in raw
@@ -212,3 +214,33 @@ def test_many_payments_at_once_settle_one(shop):
 def test_sorted_json_matches_javascript():
     assert sorted_json({"b": [1, {"d": None, "c": True}], "a": "naïve/é"}) == '{"a":"naïve/é","b":[1,{"c":true,"d":null}]}'
     assert json.loads(sorted_json({"x": "\n"})) == {"x": "\n"}
+
+
+def test_missing_settings_are_explained(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    for name in ("KUDIGUARD_KEY", "DATABASE_URL", "POSTGRES_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    http = TestClient(create_app())
+    assert http.get("/").status_code == 200
+    assert http.get("/health").status_code == 503 and "KUDIGUARD_KEY" in http.get("/health").json()["detail"]
+    monkeypatch.setenv("KUDIGUARD_KEY", "nonsense")
+    assert "not a valid key" in http.get("/health").json()["detail"]
+    from cryptography.fernet import Fernet
+    monkeypatch.setenv("KUDIGUARD_KEY", Fernet.generate_key().decode())
+    assert "DATABASE_URL is missing" in http.get("/health").json()["detail"]
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///x.db")
+    assert "must be a PostgreSQL" in http.get("/health").json()["detail"]
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:hunter2@127.0.0.1:1/x")
+    r = http.get("/health")
+    assert r.status_code == 503 and "did not answer" in r.json()["detail"] and "hunter2" not in r.text
+
+
+def test_hosted_addresses_are_understood(monkeypatch):
+    from app.db import database_url
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("DATABASE_URL", "")
+    monkeypatch.setenv("POSTGRES_URL", "postgres://postgres.abc:p%40ss@h.pooler.supabase.com:6543/postgres?sslmode=require&supa=base-pooler.x")
+    url = database_url()
+    assert url.drivername == "postgresql+psycopg" and url.password == "p@ss" and dict(url.query) == {"sslmode": "require"}
